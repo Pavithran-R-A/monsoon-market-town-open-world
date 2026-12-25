@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monsoon Market Town — a tiny open world</title>
+<style>
+ html,body{margin:0;height:100%;background:#17251c;overflow:hidden;font-family:Georgia,serif}
+ #wrap{height:100%;display:flex;align-items:center;justify-content:center}
+ canvas{width:min(100vw,177.78vh);height:min(56.25vw,100vh);display:block;box-shadow:0 0 60px #000a;touch-action:none;user-select:none;-webkit-user-select:none}
+ #touch{display:none}
+ @media (pointer:coarse){#touch{display:flex;position:fixed;left:8px;right:8px;bottom:8px;justify-content:space-between;align-items:flex-end;pointer-events:none;font-family:Georgia,serif}
+ #touch .grp{display:flex;gap:6px;flex-wrap:wrap;pointer-events:auto}
+ #touch button{background:rgba(18,28,22,.88);color:#ffe9b0;border:2px solid #f2c14e;border-radius:999px;padding:10px 13px;font:700 14px Georgia,serif;touch-action:none;-webkit-tap-highlight-color:transparent}
+ #touch button:active{background:#f2c14e;color:#33291a}
+ #touch button.big{padding:16px 20px;font-size:16px}}
+</style></head><body><div id="wrap"><canvas id="c" width="1280" height="720" role="img" aria-label="Monsoon Market Town, a tiny open-world game. Move with WASD, arrow keys, or drag. Press E or tap to talk and fish. Press R for rain. Press M for sound on or off. Press P to pause or resume. Press N twice to confirm a new game. Hold Shift to sprint. Press H for help. On touch screens use the on-screen buttons for talk, rain, help, pause, sound, sprint and new game."></canvas></div>
+<div id="touch" aria-label="Touch controls"><div class="grp"><button data-act="rain">☂ Rain</button><button data-act="help">? Help</button><button data-act="pause">❚❚ Pause</button><button data-act="mute">♪ Sound</button><button data-act="new">↺ New</button></div><div class="grp"><button data-act="sprint">⚡ Sprint</button><button data-act="interact" class="big">E · Talk/Fish</button></div></div>
+<script>
+"use strict";
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=720,WORLD={w:2560,h:1600};
+const q=new URLSearchParams(location.search),SHOT=+q.get('shot')||0;
+const REDUCED=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+// ---------- town data (original, hand-placed) ----------
+const LAND=[
+ {id:'market',name:'Market',x:430,y:430,w:430,h:250,c:'#c96f2e',roof:'#8a3b1d',icon:'M'},
+ {id:'temple',name:'Temple',x:1760,y:300,w:360,h:300,c:'#e8dcc0',roof:'#b8862b',icon:'T'},
+ {id:'bus',name:'Bus Stand',x:300,y:1120,w:460,h:220,c:'#4a7fa5',roof:'#2c4f6b',icon:'B'},
+ {id:'tea',name:'Tea Stall',x:1180,y:760,w:300,h:210,c:'#7a9a4d',roof:'#47632a',icon:'☕'},
+ {id:'school',name:'School',x:1880,y:1020,w:430,h:270,c:'#d9c27a',roof:'#9a6b2f',icon:'S'},
+ {id:'pond',name:'Pond',x:1050,y:300,w:430,h:280,c:'#3f7f9a',roof:'#3f7f9a',icon:'~'}];
+const TREES=[];let seed=7;const rnd=()=>{seed=(seed*1103515245+12345)%2147483648;return seed/2147483648};
+for(let i=0;i<150;i++){const tx=60+rnd()*(WORLD.w-120),ty=60+rnd()*(WORLD.h-120);
+ if(!LAND.some(l=>tx>l.x-50&&tx<l.x+l.w+50&&ty>l.y-50&&ty<l.y+l.h+50))TREES.push({x:tx,y:ty,r:16+rnd()*22,g:rnd()});}
+const COINS=[];while(COINS.length<42){const cx=120+rnd()*(WORLD.w-240),cy=120+rnd()*(WORLD.h-240);
+ if(!LAND.some(l=>cx>l.x-20&&cx<l.x+l.w+20&&cy>l.y-20&&cy<l.y+l.h+20))COINS.push({x:cx,y:cy,got:false,b:rnd()*6.28});}
+const NPCS=[['Meena','#c94f7c',700,760],['Arun','#3f6fb5',1500,620],['Kavi','#e08a2e',980,1180],
+ ['Divya','#7a4fa3',2050,760],['Rajan','#3f8a5f',560,980],['Anitha','#b53f3f',1650,1250]]
+ .map(([n,c,nx,ny],i)=>({n,c,x:nx,y:ny,home:[nx,ny],ph:i*1.7,line:[
+  'Fresh jasmine, just strung this morning!','The bus to the city leaves at dawn.',
+  'Best filter coffee is at the tea stall, trust me.','Rain is coming — smell the wet earth?',
+  'I hid coins all over town for the festival.','The temple bell rings at six.'][i]}));
+const TASKS=[
+ {to:'bus',text:'Collect the parcel at the Bus Stand',say:'Parcel collected! It smells of cardamom.'},
+ {to:'tea',text:'Deliver the parcel to the Tea Stall',say:'Delivered! “One strong tea, on the house.”'},
+ {to:'market',text:'Return to the Market for your reward',say:'Reward claimed — the town thanks you!'},
+ {to:'temple',text:'Free roam: visit the Temple, gather coins',say:'Bells, breeze, and a view of the whole town.'}];
+let rick={x:420,dir:1};const POPS=[],CONF=[];
+// tiny WebAudio bleeps (created only after a user gesture; M mutes; silent if unavailable)
+let AC=null,muted=false;
+function ensureAudio(){if(muted)return;try{if(!AC){const C=window.AudioContext||window.webkitAudioContext;if(C)AC=new C();}if(AC&&AC.state==='suspended')AC.resume();}catch(e){AC=null;}}
+function beep(f,d,delay){if(muted||!AC)return;try{const t0=AC.currentTime+(delay||0),o=AC.createOscillator(),g=AC.createGain();
+ o.type='sine';o.frequency.value=f;g.gain.setValueAtTime(.12,t0);g.gain.exponentialRampToValueAtTime(.001,t0+(d||.12));
+ o.connect(g);g.connect(AC.destination);o.start(t0);o.stop(t0+(d||.12)+.02);}catch(e){}}
+function fanfare(){[523,659,784,1047].forEach((f,i)=>beep(f,.16,i*.09));}
+function celebrate(n){fanfare();if(REDUCED)return;const cols=['#f2c14e','#e4572e','#2a9d8f','#c9a7eb','#6fc3d9','#ffe178'];for(let i=0;i<(n||70);i++)CONF.push({x:player.x+(Math.sin(i*12.9898)*.5)*520,y:player.y-280+((i*53)%360),vx:Math.sin(i*3.7)*36,vy:55+(i%7)*14,r:(i*47)%360,c:cols[i%6],t:0});}
+function pop(px,py,txt,c){POPS.push({x:px,y:py,txt,c:c||'#ffe178',t:0});}
+let animMs=0,player={x:900,y:900,dir:1,walk:0},task=0,coins=0,score=0,talks=0,fish=0,fishCd=0,stamps=0,dayT=.32,rain=false,dialog='',dialogT=0,done=false,finale=false,started=Date.now(),help=false,helpAt=0,paused=false,pausedAt=0;
+if(SHOT===1){player={x:900,y:860,dir:1,walk:0};task=0;dayT=.3;rick={x:1075,dir:1}}
+if(SHOT===2){player={x:1120,y:900,dir:1,walk:2};task=1;stamps=2;LAND[2].stamped=LAND[3].stamped=true;dayT=.42;dialog='Meena: Fresh jasmine, just strung this morning!';dialogT=9;coins=6;score=185;talks=1;pop(1120,800,'+25 chat','#9fd48a');pop(1010,860,'+10 coin')}
+if(SHOT===3){player={x:640,y:720,dir:-1,walk:1};task=2;stamps=3;LAND[2].stamped=LAND[3].stamped=LAND[0].stamped=true;dayT=.55;coins=14;score=470;talks=2;rick={x:980,dir:-1}}
+if(SHOT===4){player={x:1620,y:700,dir:1,walk:0};task=3;stamps=5;LAND.forEach((l,i)=>l.stamped=i!==4);dayT=.78;rain=true;coins=21;score=835;talks=3;done=true;celebrate(70)}
+const keys={};let touchSprint=false;
+// Physical-key mapping (e.code) so WASD/actions work on non-QWERTY layouts
+// (AZERTY/Dvorak etc.), falling back to e.key; guards missing e.key.
+const CODEMAP={KeyW:'w',KeyA:'a',KeyS:'s',KeyD:'d',KeyE:'e',KeyR:'r',KeyN:'n',KeyH:'h',KeyP:'p',KeyM:'m',ArrowUp:'arrowup',ArrowDown:'arrowdown',ArrowLeft:'arrowleft',ArrowRight:'arrowright',ShiftLeft:'shift',ShiftRight:'shift',Space:' '};
+const normKey=e=>CODEMAP[e.code]||String(e.key||'').toLowerCase();
+addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;ensureAudio();const k=normKey(e);keys[k]=true;
+ if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
+ if(e.repeat)return;
+ if(k==='r')toggleRain();
+ if(k==='e'&&!paused&&!help)interact();
+ if(k==='n')pressNew();
+ if(k==='h')toggleHelp();
+ if(k==='p'&&!help)togglePause();
+ if(k==='m')toggleMute();});
+addEventListener('keyup',e=>keys[normKey(e)]=false);
+let joy=null,downAt=0;cv.addEventListener('pointerdown',e=>{ensureAudio();if(help){toggleHelp();return;}if(joy||paused)return;joy={id:e.pointerId,x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY};downAt=Date.now()});
+cv.addEventListener('pointermove',e=>{if(joy&&e.pointerId===joy.id){joy.x=e.clientX;joy.y=e.clientY}});
+addEventListener('pointerup',e=>{if(joy&&e.pointerId===joy.id){if(Date.now()-downAt<300&&Math.hypot(e.clientX-joy.x0,e.clientY-joy.y0)<14)interact();joy=null}});
+addEventListener('pointercancel',e=>{if(joy&&e.pointerId===joy.id)joy=null});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;joy=null;touchSprint=false});
+// Touch buttons (shown only on coarse pointers): every keyboard action is
+// reachable without a keyboard; New needs a confirming second tap.
+let newArmAt=0;
+document.querySelectorAll('#touch button').forEach(b=>{const act=b.dataset.act;
+ if(act==='sprint'){const on=e=>{e.preventDefault();ensureAudio();touchSprint=true;if(b.blur)b.blur();};
+  const off=()=>{touchSprint=false;if(b.blur)b.blur();};
+  b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);
+  b.addEventListener('pointercancel',off);b.addEventListener('pointerleave',off);return;}
+ b.addEventListener('click',()=>{ensureAudio();
+  if(act==='interact'){if(help)toggleHelp();else interact();}
+  else if(act==='rain')toggleRain();
+  else if(act==='help')toggleHelp();
+  else if(act==='pause'){if(!help)togglePause();}
+  else if(act==='mute')toggleMute();
+  else if(act==='new')pressNew(b);
+  if(b.blur)b.blur();});});
+// New game always needs a confirming second press/tap within 3s (keyboard
+// N included — one accidental keypress must not wipe a run); both inputs
+// share one arm state, so N then tap (or tap then N) also confirms.
+function disarmNew(){newArmAt=0;const nb=document.querySelector&&document.querySelector('[data-act="new"]');if(nb)nb.textContent='↺ New';}
+function pressNew(b){if(help)return;const now=Date.now();
+ const nb=b||(document.querySelector&&document.querySelector('[data-act="new"]'));
+ if(newArmAt&&now-newArmAt<3000){newArmAt=0;if(nb)nb.textContent='↺ New';resetGame();}
+ else{newArmAt=now;if(nb)nb.textContent='↺ Sure?';
+  dialog='Start a new game? Press N (or tap New) again within 3 seconds to confirm — progress will reset.';dialogT=paused?999:3;
+  const armAt=now;setTimeout(()=>{if(newArmAt===armAt){disarmNew();
+   if(paused){dialog='Paused — press P or tap Pause to resume.';dialogT=999;}}},3100);}}
+// Elapsed timer excludes the UNION of paused/help/hidden spans exactly
+// once (overlaps such as pausing while hidden must not double-subtract).
+let excludedSince=(typeof document!=='undefined'&&document.hidden)?Date.now():0;
+function refreshExcluded(){const ex=paused||help||(typeof document!=='undefined'&&document.hidden);const now=Date.now();
+ if(ex&&!excludedSince)excludedSince=now;else if(!ex&&excludedSince){started+=now-excludedSince;excludedSince=0;}}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){for(const k in keys)keys[k]=false;joy=null;touchSprint=false;}refreshExcluded();});
+function elapsedMs(){const now=Date.now();return Math.max(0,now-started-(excludedSince?now-excludedSince:0));}
+function toggleRain(){if(paused||help)return;rain=!rain;}
+function toggleMute(){muted=!muted;if(!paused&&!help){disarmNew();dialog=muted?'Sound off (M or ♪ to unmute).':'Sound on (M or ♪ to mute).';dialogT=2.5;}if(!muted){ensureAudio();beep(880,.1);}}
+function toggleHelp(){help=!help;for(const k in keys)keys[k]=false;joy=null;touchSprint=false;if(help){disarmNew();if(dialog.startsWith('Start a new game?')){dialog='';dialogT=0;}}refreshExcluded();}
+function togglePause(){paused=!paused;for(const k in keys)keys[k]=false;joy=null;touchSprint=false;if(paused){disarmNew();dialog='Paused — press P or tap Pause to resume.';dialogT=999;}else{disarmNew();dialog='Resumed — good luck!';dialogT=2;}refreshExcluded();}
+function resetGame(){paused=false;pausedAt=0;player={x:900,y:900,dir:1,walk:0};task=0;coins=0;score=0;talks=0;fish=0;fishCd=0;stamps=0;LAND.forEach(l=>l.stamped=false);rain=false;dialog='A new festival day begins — good luck!';dialogT=3.5;done=false;finale=false;help=false;helpAt=0;dayT=.32;rick={x:420,dir:1};started=Date.now();excludedSince=(typeof document!=='undefined'&&document.hidden)?Date.now():0;
+ newArmAt=0;const nb=document.querySelector&&document.querySelector('[data-act="new"]');if(nb)nb.textContent='↺ New';
+ COINS.forEach(c=>c.got=false);NPCS.forEach(n=>{n.talked=false;n.x=n.home[0];n.y=n.home[1]});POPS.length=0;CONF.length=0;for(const k in keys)keys[k]=false;joy=null;touchSprint=false;}
+function darkness(){const d=dayT;if(d<.08||d>.92)return .34;if(d<.28)return .34*(1-(d-.08)/.2);if(d>.72)return .34*((d-.72)/.2);return 0;}
+function rank(){return score>=1500?'S · Festival Legend':score>=1200?'A · Town Favourite':score>=900?'B · Festival Regular':score>=600?'C · Cheerful Visitor':'D · Just Arrived'}
+function checkFinale(){if(!finale&&done&&stamps===6&&talks===6){finale=true;disarmNew();score+=300;celebrate(140);dialog='🏆 Town complete! Errands, passport and every townsfolk — rank '+rank()+' · score '+score;dialogT=7;pop(player.x,player.y-120,'+300 TOWN COMPLETE','#f2c14e');}}
+function nearestStamp(){let best=null,bd=1e18;LAND.forEach(l=>{if(!l.stamped){const d=Math.hypot(l.x+l.w/2-player.x,l.y+l.h+46-player.y);if(d<bd){bd=d;best=l}}});return best}
+function routeTarget(){if(!done)return target();const ns=nearestStamp();return ns?{x:ns.x+ns.w/2,y:ns.y+ns.h+46,l:ns,stamp:true}:null}
+function routeInfo(){const t=routeTarget();if(!t)return null;const dx=t.x-player.x,dy=t.y-player.y;const dirs=['E','SE','S','SW','W','NW','N','NE'];const a=Math.atan2(dy,dx);const dir=dirs[((Math.round(a/(Math.PI/4))%8)+8)%8];return{dist:Math.round(Math.hypot(dx,dy)/10),dir,id:t.l.id,stamp:!!t.stamp}}
+function target(){const l=LAND.find(l=>l.id===TASKS[Math.min(task,3)].to);return{x:l.x+l.w/2,y:l.y+l.h+46,l}}
+function interact(){if(paused||help)return;disarmNew();const n=NPCS.find(n=>Math.hypot(n.x-player.x,n.y-player.y)<90);
+ if(n){let bonus='';if(!n.talked){n.talked=true;talks++;score+=25;beep(740,.1);pop(player.x,player.y-70,'+25 chat','#9fd48a');bonus='  (+25 festival chat '+talks+'/6)';}
+  dialog=n.n+': '+n.line+bonus;dialogT=4.5;return;}
+ const pond=LAND.find(l=>l.id==='pond');
+ if(Math.hypot(pond.x+pond.w/2-player.x,pond.y+pond.h+40-player.y)<130){
+  if(fishCd>0){dialog='The fish are shy — wait a moment, then cast again (E).';dialogT=3;return;}
+  fishCd=6;const catch_=['a silver river fish','a plump catfish','a tiny golden fry','a striped murrel'][fish%4];
+  const scored=fish<10;fish++;if(scored){score+=15;pop(player.x,player.y-70,'+15 fish','#6fc3d9');}
+  beep(980,.14);dialog='🎣 Caught '+catch_+'! '+(scored?'(+15 · scored catch '+fish+'/10)':'(catch-and-release · fish '+fish+')');dialogT=4;return;}
+ const t=target();if(Math.hypot(t.x-player.x,t.y-player.y)<110)advance();}
+function advance(){if(done)return;disarmNew();beep(659,.14);beep(880,.16,.1);pop(player.x,player.y-80,'+100 task complete','#f2c14e');dialog=TASKS[Math.min(task,3)].say;dialogT=4.5;score+=100;
+ if(task<3)task++;else if(!done){done=true;celebrate(90);score+=250;dialog='★ Festival complete! Score '+score+' — keep exploring.';}}
+function solid(px,py){if(px<40||py<40||px>WORLD.w-40||py>WORLD.h-40)return true;
+ return LAND.some(l=>px>l.x+8&&px<l.x+l.w-8&&py>l.y+8&&py<l.y+l.h-8);}
+function step(dt){if(paused||help)return;let dx=0,dy=0;
+ if(keys['a']||keys['arrowleft'])dx--;if(keys['d']||keys['arrowright'])dx++;
+ if(keys['w']||keys['arrowup'])dy--;if(keys['s']||keys['arrowdown'])dy++;
+ if(joy){const jx=joy.x-joy.x0,jy=joy.y-joy.y0;if(Math.hypot(jx,jy)>14){dx=jx;dy=jy;}}
+ if(dx||dy){const m=Math.hypot(dx,dy),sprint=(keys['shift']||touchSprint)?1.65:1,sp=255*sprint*dt;player.dir=dx<0?-1:dx>0?1:player.dir;player.walk+=dt*11*sprint;
+  if(!solid(player.x+dx/m*sp,player.y))player.x+=dx/m*sp;
+  if(!solid(player.x,player.y+dy/m*sp))player.y+=dy/m*sp;}
+ rick.x+=rick.dir*150*dt;if(rick.x>2250)rick.dir=-1;if(rick.x<330)rick.dir=1;
+ NPCS.forEach(n=>{n.ph+=dt*.35;n.x=n.home[0]+Math.sin(n.ph)*85;n.y=n.home[1]+Math.cos(n.ph*.8)*42;});
+ COINS.forEach(c=>{if(!c.got&&Math.hypot(c.x-player.x,c.y-player.y)<34){c.got=true;coins++;score+=10;beep(1175,.08);pop(c.x,c.y-18,'+10 coin');}});
+ LAND.forEach(l=>{if(!l.stamped&&Math.hypot(l.x+l.w/2-player.x,l.y+l.h+46-player.y)<95){
+  l.stamped=true;stamps++;score+=50;disarmNew();beep(784,.12);beep(1047,.14,.09);pop(player.x,player.y-96,'+50 stamp: '+l.name,'#c9a7eb');
+  dialog='✦ Festival passport stamped at the '+l.name+' ('+stamps+'/6, +50)';dialogT=3.5;
+  if(stamps===6){score+=200;celebrate(70);dialog='✦ Festival passport complete — all 6 landmarks! (+200 bonus)';dialogT=5;}}});
+ const t=target();if(Math.hypot(t.x-player.x,t.y-player.y)<62)advance();
+ POPS.forEach(o=>{o.t+=dt;o.y-=42*dt;});for(let i=POPS.length-1;i>=0;i--)if(POPS[i].t>1.6)POPS.splice(i,1);
+ CONF.forEach(o=>{o.t+=dt;o.x+=o.vx*dt+Math.sin(o.t*6+o.r)*22*dt;o.y+=o.vy*dt;o.r+=dt*260;});for(let i=CONF.length-1;i>=0;i--)if(CONF[i].t>4.5)CONF.splice(i,1);
+ checkFinale();
+ dayT=(dayT+dt/240)%1;if(dialogT>0)dialogT-=dt;if(fishCd>0)fishCd-=dt;}
+// ---------- drawing ----------
+function rr(a,b,w,h,r){x.beginPath();if(x.roundRect)x.roundRect(a,b,w,h,r);else x.rect(a,b,w,h);}
+function fit(txt,maxW,px,weight){let s=px;x.font=weight+' '+s+'px Georgia';while(s>13&&x.measureText(txt).width>maxW){s--;x.font=weight+' '+s+'px Georgia';}return s;}
+function person(px,py,c,dir,walk,name,hero){x.save();x.translate(px,py);
+ x.fillStyle='rgba(0,0,0,.28)';x.beginPath();x.ellipse(0,26,17,6,0,0,7);x.fill();
+ const s=Math.sin(walk)*7;x.strokeStyle='#33302c';x.lineWidth=7;x.lineCap='round';
+ x.beginPath();x.moveTo(0,8);x.lineTo(-7+s*.6,27);x.moveTo(0,8);x.lineTo(7-s*.6,27);x.stroke();
+ x.fillStyle=c;rr(-13,-18,26,30,9);x.fill();
+ x.strokeStyle=c;x.lineWidth=6;x.beginPath();x.moveTo(-11,-10);x.lineTo(-17,7-s*.5);
+ x.moveTo(11,-10);x.lineTo(17,7+s*.5);x.stroke();
+ x.fillStyle='#8a5a3b';x.beginPath();x.arc(0,-28,11,0,7);x.fill();
+ x.fillStyle='#1d1712';x.beginPath();x.arc(0,-32,11,Math.PI,0);x.fill();
+ if(hero){x.fillStyle='#f2c14e';x.fillRect(-13,-20,26,5);}
+ x.restore();
+ if(name){x.font='600 15px Georgia';x.textAlign='center';
+  x.fillStyle='rgba(20,26,20,.75)';const w=x.measureText(name).width+16;rr(px-w/2,py-66,w,22,11);x.fill();
+  x.fillStyle='#fff8e7';x.fillText(name,px,py-51);}}
+function draw(){const camX=Math.max(0,Math.min(WORLD.w-W,player.x-W/2)),
+ camY=Math.max(0,Math.min(WORLD.h-H,player.y-H/2));
+ const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,'#79a75a');g.addColorStop(1,'#4d7a3e');
+ x.fillStyle=g;x.fillRect(0,0,W,H);x.save();x.translate(-camX,-camY);
+ // grass speckle + paths
+ x.fillStyle='rgba(255,255,220,.10)';
+ for(let i=0;i<260;i++){const gx=(i*397)%WORLD.w,gy=(i*613)%WORLD.h;x.fillRect(gx,gy,26,5);}
+ x.strokeStyle='#c9a86a';x.lineCap='round';
+ const roads=[[180,820,2380,820,74],[1280,140,1280,1480,64],[180,820,640,680,46],[1280,820,1940,640,46],[640,820,530,1250,46],[1280,820,2100,1180,46]];
+ roads.forEach(([a,b,c,d,w])=>{x.lineWidth=w;x.beginPath();x.moveTo(a,b);x.lineTo(c,d);x.stroke();});
+ x.strokeStyle='rgba(255,248,220,.55)';x.lineWidth=4;x.setLineDash([26,30]);
+ roads.slice(0,2).forEach(([a,b,c,d])=>{x.beginPath();x.moveTo(a,b);x.lineTo(c,d);x.stroke();});x.setLineDash([]);
+ // street lamps + flower beds along main road
+ for(let lx=320;lx<2400;lx+=260){x.fillStyle='#3a3f3a';x.fillRect(lx,748,6,52);
+  x.fillStyle='#ffe9a0';x.beginPath();x.arc(lx+3,742,10,0,7);x.fill();
+  x.strokeStyle='#3a3f3a';x.lineWidth=3;x.stroke();}
+ [['#d94f6a',520,940],['#f2c14e',1080,700],['#e07a2e',1620,960],['#c94f7c',2050,700],['#f2c14e',760,1280],['#d94f6a',1900,1320]].forEach(([c,fx,fy])=>{
+  x.fillStyle='#3d6b35';x.beginPath();x.ellipse(fx,fy,86,30,0,0,7);x.fill();
+  x.fillStyle=c;for(let i=0;i<16;i++){x.beginPath();x.arc(fx-70+(i*37)%140,fy-16+(i*23)%32,6,0,7);x.fill();}});
+ // landmarks
+ LAND.forEach(l=>{x.save();x.translate(l.x,l.y);
+  x.fillStyle='rgba(0,0,0,.25)';rr(10,14,l.w,l.h,18);x.fill();
+  if(l.id==='pond'){const pg=x.createRadialGradient(l.w/2,l.h/2,30,l.w/2,l.h/2,l.w/2);
+   pg.addColorStop(0,'#6fc3d9');pg.addColorStop(1,'#2f6f8f');x.fillStyle=pg;
+   x.beginPath();x.ellipse(l.w/2,l.h/2,l.w/2,l.h/2,0,0,7);x.fill();
+   x.strokeStyle='rgba(255,255,255,.6)';x.lineWidth=3;
+   [0.3,0.55,0.8].forEach(f=>{x.beginPath();x.ellipse(l.w/2,l.h/2,l.w*f/2,l.h*f/2,0,0,7);x.stroke();});
+   x.fillStyle='#4d8a4d';[[90,70],[300,180],[180,210]].forEach(([lx,ly])=>{x.beginPath();x.arc(lx,ly,22,0,7);x.fill();});
+  }else{x.fillStyle=l.c;rr(0,0,l.w,l.h,14);x.fill();
+   x.fillStyle=l.roof;rr(-8,-16,l.w+16,58,14);x.fill();
+   x.fillStyle='rgba(255,255,255,.20)';for(let i=0;i<l.w;i+=46)x.fillRect(i,0,20,40);
+   x.fillStyle='#fff3d6';for(let i=34;i<l.w-50;i+=78){rr(i,84,46,58,6);x.fill();}
+   x.fillStyle='#3a2a1c';rr(l.w/2-30,l.h-86,60,86,8);x.fill();
+   if(l.id==='market'){['#d94f6a','#f2c14e','#3f9a7a','#7a4fa3','#e07a2e'].forEach((c,i)=>{
+     const sx=14+i*84;x.fillStyle='#6b4a2a';x.fillRect(sx+4,l.h-44,68,38);
+     x.fillStyle=c;for(let k=0;k<4;k++)if(k%2===0)x.fillRect(sx+k*19,l.h-78,19,16);
+     x.fillStyle='#fff3d6';for(let k=0;k<4;k++)if(k%2===1)x.fillRect(sx+k*19,l.h-78,19,16);
+     x.fillStyle=c;x.beginPath();x.moveTo(sx-4,l.h-60);x.lineTo(sx+38,l.h-96);x.lineTo(sx+80,l.h-60);x.fill();
+     ['#e07a2e','#3f9a7a','#d94f4f'].forEach((fc,k)=>{x.fillStyle=fc;
+       x.beginPath();x.arc(sx+18+k*20,l.h-50,8,0,7);x.fill();});});}
+   if(l.id==='school'){x.fillStyle='#5b4028';x.fillRect(l.w/2-3,-86,6,74);
+     x.fillStyle='#e07a2e';x.fillRect(l.w/2+3,-86,52,16);x.fillStyle='#fff8e7';x.fillRect(l.w/2+3,-70,52,16);
+     x.fillStyle='#3f8a5f';x.fillRect(l.w/2+3,-54,52,16);}
+   if(l.id==='temple'){['#d94f6a','#f2c14e','#3f9a7a','#7a4fa3'].forEach((c,i)=>{
+     x.fillStyle=c;x.beginPath();const fx=40+i*86;x.moveTo(fx,60);x.lineTo(fx+34,72);x.lineTo(fx,84);x.fill();});}
+   if(l.id==='temple'){x.fillStyle='#c9973f';[0,1,2,3].forEach(i=>{const tw=210-i*44;
+     rr(l.w/2-tw/2,-118+i*30,tw,32,6);x.fill();});
+    x.fillStyle='#f2c14e';x.beginPath();x.arc(l.w/2,-128,13,0,7);x.fill();}
+   if(l.id==='bus'){x.fillStyle='#d94f4f';rr(70,l.h-118,300,74,16);x.fill();
+    x.fillStyle='#bfe3f2';for(let i=0;i<5;i++)x.fillRect(88+i*56,l.h-106,44,34);
+    x.fillStyle='#222';[120,320].forEach(wx=>{x.beginPath();x.arc(wx,l.h-40,21,0,7);x.fill();});}
+   if(l.id==='tea'){x.fillStyle='#fff8e7';x.font='44px Georgia';x.textAlign='center';x.fillText('☕',l.w/2,120);}
+  }
+  x.restore();
+  x.font='700 25px Georgia';x.textAlign='center';const w=x.measureText(l.name).width+34;
+  x.fillStyle='rgba(24,32,24,.82)';rr(l.x+l.w/2-w/2,l.y-58,w,36,18);x.fill();
+  x.fillStyle='#ffe9b0';x.fillText(l.name,l.x+l.w/2,l.y-32);});
+ // festival bunting strung across the main road
+ for(let bx=420;bx<2280;bx+=310){x.strokeStyle='rgba(60,44,28,.8)';x.lineWidth=3;
+  x.beginPath();x.moveTo(bx,712);x.quadraticCurveTo(bx+155,772,bx+310,712);x.stroke();
+  ['#d94f6a','#f2c14e','#3f9a7a','#7a4fa3','#e07a2e','#4a7fa5'].forEach((c,i)=>{
+   const fx=bx+28+i*46,fy=726+Math.sin((i+1)/7*Math.PI)*34;x.fillStyle=c;
+   x.beginPath();x.moveTo(fx,fy);x.lineTo(fx+30,fy+3);x.lineTo(fx+15,fy+34);x.fill();});}
+ // festival lanterns glowing along the main road
+ for(let lx=380;lx<2320;lx+=194){const ly=700+Math.sin(lx/90)*10;
+  x.strokeStyle='rgba(60,44,28,.7)';x.lineWidth=2;x.beginPath();x.moveTo(lx,ly-34);x.lineTo(lx,ly-14);x.stroke();
+  const lg=x.createRadialGradient(lx,ly,2,lx,ly,30);lg.addColorStop(0,'rgba(255,214,120,.95)');lg.addColorStop(1,'rgba(255,160,60,0)');
+  x.fillStyle=lg;x.beginPath();x.arc(lx,ly,30,0,7);x.fill();
+  x.fillStyle=['#d94f6a','#f2c14e','#3f9a7a','#e07a2e'][(lx/194|0)%4];
+  x.beginPath();x.ellipse(lx,ly,13,16,0,0,7);x.fill();
+  x.strokeStyle='rgba(90,50,20,.6)';x.lineWidth=2;x.stroke();}
+ // ducks on the pond
+ [[1180,430],[1300,500],[1240,380]].forEach(([dx,dy],i)=>{x.fillStyle='#fff8e7';
+  x.beginPath();x.ellipse(dx,dy,20,12,0,0,7);x.fill();
+  x.beginPath();x.arc(dx+16,dy-10,8,0,7);x.fill();
+  x.fillStyle='#e07a2e';x.beginPath();x.moveTo(dx+22,dy-12);x.lineTo(dx+34,dy-8);x.lineTo(dx+22,dy-4);x.fill();
+  x.strokeStyle='rgba(255,255,255,.55)';x.lineWidth=2;
+  x.beginPath();x.ellipse(dx-24,dy+4,26,7,0,0,7);x.stroke();});
+ TREES.forEach(t=>{x.fillStyle='rgba(0,0,0,.22)';x.beginPath();x.ellipse(t.x+6,t.y+t.r,t.r,t.r*.4,0,0,7);x.fill();
+  x.fillStyle='#5b4028';x.fillRect(t.x-4,t.y,8,t.r);
+  x.fillStyle=t.g>.5?'#2f6b35':'#3d8042';x.beginPath();x.arc(t.x,t.y,t.r,0,7);x.fill();
+  x.fillStyle='rgba(255,255,200,.25)';x.beginPath();x.arc(t.x-t.r*.35,t.y-t.r*.35,t.r*.45,0,7);x.fill();});
+ const now=animMs/400;
+ COINS.forEach(c=>{if(c.got)return;const bob=Math.sin(now+c.b)*4;
+  x.fillStyle='#f2c14e';x.beginPath();x.arc(c.x,c.y+bob,11,0,7);x.fill();
+  x.strokeStyle='#a87a1c';x.lineWidth=3;x.stroke();
+  x.fillStyle='#a87a1c';x.font='700 13px Georgia';x.textAlign='center';x.fillText('₹',c.x,c.y+bob+5);});
+ // route to target
+ const t=routeTarget();if(t){x.strokeStyle=t.stamp?'rgba(201,167,235,.95)':'rgba(255,225,120,.95)';x.lineWidth=5;x.setLineDash([4,20]);x.lineCap='round';
+ x.beginPath();x.moveTo(player.x,player.y-10);x.lineTo(t.x,t.y);x.stroke();x.setLineDash([]);
+ x.fillStyle=t.stamp?'#c9a7eb':'#ffe178';x.beginPath();x.arc(t.x,t.y,17+Math.sin(now*2)*4,0,7);x.fill();
+ x.fillStyle='#33291a';x.font='700 21px Georgia';x.textAlign='center';x.fillText(t.stamp?'✦':'!',t.x,t.y+8);}
+ // auto-rickshaw cruising the main road
+ x.save();x.translate(rick.x,838);x.scale(rick.dir,1);
+ x.fillStyle='rgba(0,0,0,.28)';x.beginPath();x.ellipse(0,24,58,10,0,0,7);x.fill();
+ x.fillStyle='#2e7d4f';rr(-54,-34,108,52,18);x.fill();
+ x.fillStyle='#f2c14e';rr(-54,-34,108,20,16);x.fill();
+ x.fillStyle='#bfe3f2';rr(8,-30,40,30,8);x.fill();rr(-46,-28,34,28,8);x.fill();
+ x.fillStyle='#222';[-34,36].forEach(wx=>{x.beginPath();x.arc(wx,20,14,0,7);x.fill();
+  x.fillStyle='#ddd';x.beginPath();x.arc(wx,20,6,0,7);x.fill();x.fillStyle='#222';});
+ x.fillStyle='#fff3d6';x.font='700 13px Georgia';x.textAlign='center';x.fillText('AUTO',-6,10);
+ x.restore();
+ NPCS.forEach(n=>person(n.x,n.y,n.c,1,n.ph*3,n.n,false));
+ if(task===1){x.fillStyle='#a9743f';rr(player.x+14,player.y-16,30,24,4);x.fill();
+  x.strokeStyle='#6b4a2a';x.lineWidth=3;x.stroke();
+  x.beginPath();x.moveTo(player.x+29,player.y-16);x.lineTo(player.x+29,player.y+8);x.stroke();}
+ person(player.x,player.y,'#14666b',player.dir,player.walk,'You',true);
+ POPS.forEach(o=>{x.globalAlpha=Math.max(0,1-o.t/1.6);x.font='700 24px Georgia';x.textAlign='center';x.fillStyle='rgba(20,26,20,.75)';x.fillText(o.txt,o.x+2,o.y+2);x.fillStyle=o.c;x.fillText(o.txt,o.x,o.y);x.globalAlpha=1;});
+ x.restore();
+ // day / weather tint (darkness peaks at midnight, zero at midday)
+ x.fillStyle=`rgba(24,20,64,${darkness()})`;x.fillRect(0,0,W,H);
+ if(rain){x.strokeStyle='rgba(190,220,255,.55)';x.lineWidth=2;x.beginPath();
+  for(let i=0;i<150;i++){const rx=(i*173+animMs/6)%W,ry=(i*311+animMs/2.4)%H;
+   x.moveTo(rx,ry);x.lineTo(rx-7,ry+22);}x.stroke();}
+ // birds wheeling over town
+ x.strokeStyle='rgba(30,40,34,.75)';x.lineWidth=3;x.lineCap='round';
+ for(let i=0;i<7;i++){const bx2=((i*211+animMs/28)%(W+160))-80,by2=70+((i*53)%130)+Math.sin(animMs/300+i)*8,fl=Math.sin(animMs/140+i*2)*6;
+  x.beginPath();x.moveTo(bx2-16,by2+fl);x.quadraticCurveTo(bx2,by2-8,bx2,by2);
+  x.quadraticCurveTo(bx2,by2-8,bx2+16,by2+fl);x.stroke();}
+ CONF.forEach(o=>{x.save();x.translate(o.x-camX,o.y-camY);x.rotate(o.r*Math.PI/180);x.globalAlpha=Math.max(0,Math.min(1,4.5-o.t));x.fillStyle=o.c;x.fillRect(-6,-3,12,6);x.restore();});x.globalAlpha=1;
+ // HUD: task banner
+ x.fillStyle='rgba(18,28,22,.88)';rr(22,20,560,104,18);x.fill();
+ x.strokeStyle='#f2c14e';x.lineWidth=2;rr(22,20,560,104,18);x.stroke();
+ x.textAlign='left';x.fillStyle='#f2c14e';x.font='700 19px Georgia';
+ x.fillText('☂ MONSOON MARKET TOWN',42,50);
+ x.fillStyle='#fff8e7';const ns=done?nearestStamp():null;const ri=routeInfo();const taskTxt=(done?(ns?'★ Free roam — nearest stamp: '+ns.name:'★ Festival passport complete — free roam!'):'➤ '+TASKS[Math.min(task,3)].text)+(ri?'  ·  '+ri.dist+'m '+ri.dir:'');fit(taskTxt,500,24,'600');
+ x.fillText(taskTxt,42,84);
+ x.fillStyle='#cfe3c8';const ctrlTxt='WASD/drag move · Shift sprint · E talk/fish · R rain · M sound · P pause · H help · N new (twice)';fit(ctrlTxt,500,17,'400');x.fillText(ctrlTxt,42,110);
+ // score pill
+ x.fillStyle='rgba(18,28,22,.88)';rr(22,138,430,46,23);x.fill();
+ x.fillStyle='#ffe9b0';
+ const el=elapsedMs(),mins=Math.floor(el/60000),secs=Math.floor(el/1000)%60;
+ const scoreTxt=`● ${coins}  ★ ${score}  ☺ ${talks}/6  ✦ ${stamps}/6  🎣 ${fish}  ${mins}:${String(secs).padStart(2,'0')}`;fit(scoreTxt,390,21,'700');x.fillText(scoreTxt,42,169);
+ // errand checklist
+ x.fillStyle='rgba(18,28,22,.82)';rr(22,196,300,task===1?178:154,16);x.fill();
+ x.fillStyle='#f2c14e';x.font='700 16px Georgia';x.textAlign='left';
+ x.fillText('ERRAND CHAIN',42,222);
+ ['Collect parcel · Bus Stand','Deliver · Tea Stall','Reward · Market','Free roam · Temple'].forEach((t2,i)=>{
+  const st=done||i<task?'✓':i===task?'➤':'·';
+  x.fillStyle=done||i<task?'#9fd48a':i===task?'#fff8e7':'#8fa58c';
+  x.font=(i===task&&!done?'700 ':'')+'16px Georgia';
+  x.fillText(st+'  '+t2,42,248+i*22);});
+ x.fillStyle='#c9a7eb';x.font='700 15px Georgia';
+ const rankTxt='🏆 rank '+rank()+(finale?' · complete!':'');fit(rankTxt,260,15,'700');x.fillText(rankTxt,42,338);
+ if(task===1){x.fillStyle='#ffe9b0';x.font='700 15px Georgia';
+  x.fillText('▣ carrying: cardamom parcel',42,362);}
+ // minimap
+ const mx=W-292,my=20,mw=270,mh=170;x.fillStyle='rgba(18,28,22,.90)';rr(mx-8,my-8,mw+16,mh+44,16);x.fill();
+ x.strokeStyle='#f2c14e';rr(mx-8,my-8,mw+16,mh+44,16);x.stroke();
+ x.fillStyle='#5d8a4c';rr(mx,my,mw,mh,10);x.fill();
+ x.strokeStyle='#c9a86a';x.lineWidth=7;x.beginPath();
+ x.moveTo(mx+16,my+mh*820/WORLD.h);x.lineTo(mx+mw-16,my+mh*820/WORLD.h);
+ x.moveTo(mx+mw*1280/WORLD.w,my+10);x.lineTo(mx+mw*1280/WORLD.w,my+mh-10);x.stroke();
+ LAND.forEach(l=>{x.fillStyle=l.id==='pond'?'#6fc3d9':l.roof;
+  rr(mx+mw*l.x/WORLD.w,my+mh*l.y/WORLD.h,Math.max(14,mw*l.w/WORLD.w),Math.max(10,mh*l.h/WORLD.h),4);x.fill();
+  if(l.stamped){x.strokeStyle='#f2c14e';x.lineWidth=3;rr(mx+mw*l.x/WORLD.w,my+mh*l.y/WORLD.h,Math.max(14,mw*l.w/WORLD.w),Math.max(10,mh*l.h/WORLD.h),4);x.stroke();}
+  x.fillStyle='#fff8e7';x.font='700 11px Georgia';x.textAlign='center';
+  x.fillText(l.name,mx+mw*(l.x+l.w/2)/WORLD.w,my+mh*(l.y+l.h/2)/WORLD.h+4);});
+ if(t){x.strokeStyle=t.stamp?'rgba(201,167,235,.9)':'rgba(255,225,120,.9)';x.lineWidth=3;x.setLineDash([3,6]);
+ x.beginPath();x.moveTo(mx+mw*player.x/WORLD.w,my+mh*player.y/WORLD.h);
+ x.lineTo(mx+mw*t.x/WORLD.w,my+mh*t.y/WORLD.h);x.stroke();x.setLineDash([]);
+ x.fillStyle=t.stamp?'#c9a7eb':'#ffe178';x.beginPath();x.arc(mx+mw*t.x/WORLD.w,my+mh*t.y/WORLD.h,7,0,7);x.fill();}
+ x.fillStyle='#fff';x.beginPath();x.arc(mx+mw*player.x/WORLD.w,my+mh*player.y/WORLD.h,6,0,7);x.fill();
+ x.strokeStyle='#14666b';x.lineWidth=3;x.stroke();
+ const hh=Math.floor(dayT*24),mm=Math.floor((dayT*24%1)*60);
+ x.fillStyle='#ffe9b0';x.font='700 16px Georgia';x.textAlign='center';
+ x.fillText(`Town map · ${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}${rain?' · raining':''}`,mx+mw/2,my+mh+28);
+ if(paused){x.fillStyle='rgba(12,20,15,.72)';x.fillRect(0,0,W,H);x.fillStyle='#fff8e7';x.font='700 54px Georgia';x.textAlign='center';x.fillText('❚❚ Paused',W/2,H/2-10);x.font='24px Georgia';x.fillText('Press P or tap Pause to resume',W/2,H/2+36);x.font='20px Georgia';x.fillText('Sound: '+(muted?'off':'on')+' — M or ♪ to toggle',W/2,H/2+72);}
+ if(help){x.fillStyle='rgba(12,20,15,.92)';rr(W/2-360,150,720,420,22);x.fill();x.strokeStyle='#f2c14e';x.lineWidth=2;rr(W/2-360,150,720,420,22);x.stroke();
+  x.textAlign='left';x.fillStyle='#f2c14e';x.font='700 30px Georgia';x.fillText('How to play',W/2-310,205);
+  x.fillStyle='#fff8e7';x.font='22px Georgia';
+  ['➤ Follow the dotted route: Bus Stand → Tea Stall → Market → Temple.','✦ Visit all 6 landmark entrances for festival-passport stamps (+50 each).','☺ Talk to all 6 townsfolk (E) · ● gather coins · 🎣 fish at the Pond.','Move: WASD / arrows / drag · Sprint: hold Shift','E or tap: talk / fish · R: rain · M: sound · P: pause/resume · N: new game (press twice) · H: close help',
+   'Touch: drag to move · hold ⚡ Sprint · buttons for rain/help/pause/sound/new (tap New twice)'].forEach((t2,i)=>{fit(t2,620,22,'400');x.fillText(t2,W/2-310,260+i*52)});x.font='18px Georgia';x.fillStyle='#ffe9b0';x.fillText('Sound is currently '+(muted?'off':'on')+' (M toggles, even here).',W/2-310,552);}
+ if(dialogT>0&&dialog){x.fillStyle='rgba(255,248,231,.96)';rr(W/2-430,H-118,860,76,18);x.fill();
+  x.strokeStyle='#8a6b2f';x.lineWidth=2;rr(W/2-430,H-118,860,76,18);x.stroke();
+  x.fillStyle='#33291a';fit(dialog,800,25,'600');x.textAlign='center';x.fillText(dialog,W/2,H-70);}
+}
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;if(!SHOT)step(dt);if(SHOT)animMs=now;else if(!paused&&!help&&!REDUCED)animMs+=dt*1000;draw();requestAnimationFrame(frame);}
+requestAnimationFrame(frame);
+// test hook (harmless, offline): lets QA drive the errand chain headlessly
+window.__game={get state(){return{task,coins,score,talks,fish,stamps,done,finale,rank:rank(),dayT,darkness:darkness(),help,muted,paused,rain,reducedMotion:REDUCED,elapsedSec:Math.floor(elapsedMs()/1000),animMs:Math.round(animMs),audio:AC?AC.state:'none',confetti:CONF.length,nearestStamp:(()=>{const n=nearestStamp();return n?n.id:null})(),route:(()=>{const r=routeTarget();return r?(r.stamp?'stamp:':'task:')+r.l.id:null})(),routeInfo:routeInfo(),x:player.x,y:player.y}},
+ teleportToTarget(){const t=target();player.x=t.x;player.y=t.y;step(.016);return this.state},
+ talkNearest(){const n=NPCS[0];player.x=n.x;player.y=n.y;interact();return this.state},
+ fishAtPond(){const pond=LAND.find(l=>l.id==='pond');player.x=pond.x+pond.w/2;player.y=pond.y+pond.h+40;interact();return this.state},
+ visitLandmark(id){const l=LAND.find(v=>v.id===id);player.x=l.x+l.w/2;player.y=l.y+l.h+46;step(.016);return this.state},
+ reset(){resetGame();return this.state},
+ toggleHelp(){toggleHelp();return this.state},
+ toggleMute(){muted=!muted;return this.state},
+ togglePause(){togglePause();return this.state},
+ sprintStep(){keys['shift']=true;keys['d']=true;const x0=player.x;step(.1);keys['shift']=false;keys['d']=false;return{...this.state,moved:player.x-x0}},
+ tick(sec){for(let i=0;i<sec*60;i++)step(1/60);return this.state}};
+</script></body></html>
